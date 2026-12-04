@@ -8,7 +8,7 @@ import json
 import sys
 from datetime import date, datetime, timedelta
 
-from . import __version__, auth, config, db, finds, lh, notify, ops, prices, schedule, sync
+from . import __version__, auth, awake, config, db, finds, lh, notify, ops, prices, schedule, sync
 from .api import ApiError
 
 
@@ -481,7 +481,7 @@ def cmd_daily(args, con):
     """What the scheduled job runs: sync, then notify about new drops."""
     print(f"--- {datetime.now():%Y-%m-%d %H:%M}")
     try:
-        sync.run(con)
+        awake.run(lambda: sync.run(con))
     except auth.AuthError as e:
         print(e)
         try:

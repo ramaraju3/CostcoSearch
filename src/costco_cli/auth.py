@@ -25,6 +25,10 @@ class AuthError(Exception):
     pass
 
 
+class SignInExpired(AuthError):
+    pass
+
+
 @dataclass
 class Session:
     token: str
@@ -114,7 +118,7 @@ def get_session(interactive=False, timeout_s=None):
                 raise AuthError("Chrome was closed before sign-in finished.")
             on_signin = any("signin.costco.com" in u for u in urls)
             if on_signin and not interactive:
-                raise AuthError("Saved Costco sign-in has expired. Run: costco login")
+                raise SignInExpired("Saved Costco sign-in has expired. Run: costco login")
             # Attach only once no sign-in page is open, so the login itself is untouched.
             if not on_signin and any(u.startswith("https://www.costco.com/myaccount") for u in urls):
                 time.sleep(2 if interactive else 1)
