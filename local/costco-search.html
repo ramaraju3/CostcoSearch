@@ -168,7 +168,40 @@
   .hidden { display: none !important; }
   footer { text-align: center; color: var(--faint); font-size: 12px; margin-top: 28px; }
 
+  /* Insight rails: side columns on wide screens, a grid elsewhere */
+  #app { display: flex; flex-direction: column; }
+  .rail { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 12px; align-content: start; }
+  .rail .panel h3 { font-size: 13.5px; }
+  .ins { margin-top: 10px; }
+  .hb { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 3px 10px; padding: 5px 4px; margin: 0 -4px; border-radius: 8px; }
+  .hb[data-find] { cursor: pointer; }
+  .hb[data-find]:hover { background: var(--bg); }
+  .hb .lb { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hb .vl { font-size: 12px; color: var(--muted); }
+  .hb .tr { grid-column: 1 / -1; height: 8px; border-radius: 4px; background: var(--bg2); position: relative; }
+  .hb .fl { position: absolute; top: 0; bottom: 0; left: 0; border-radius: 4px; background: var(--accent); }
+  .hb .tr.div::after { content: ""; position: absolute; left: 50%; top: -3px; bottom: -3px; width: 1px; background: var(--faint); }
+  .hb .fl.up { background: var(--accent2); }
+  .cols { display: flex; align-items: flex-end; gap: 4px; height: 96px; margin-top: 12px; }
+  .cols .c { flex: 1; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 4px; min-width: 0; }
+  .cols .b { width: 100%; max-width: 26px; background: var(--accent); opacity: .85; border-radius: 4px 4px 0 0; }
+  .cols .c:hover .b { opacity: 1; }
+  .cols .x { font: 10px "JetBrains Mono", monospace; color: var(--faint); height: 12px; }
+  .note { font-size: 11.5px; color: var(--faint); margin-top: 8px; }
+  .legend { display: flex; gap: 12px; font-size: 11.5px; color: var(--muted); margin-top: 6px; }
+  .legend i { display: inline-block; width: 10px; height: 8px; border-radius: 2px; margin-right: 4px; vertical-align: 0; }
+  @media (min-width: 1440px) {
+    main.wrap { max-width: 1780px; }
+    #app { display: grid; grid-template-columns: 300px minmax(0, 1fr) 300px; grid-template-rows: auto auto auto 1fr auto; column-gap: 16px; align-items: start; }
+    #app > * { grid-column: 2; }
+    #app > .rail { grid-template-columns: 1fr; margin-top: 0; grid-row: 1 / 6; }
+    #railL { grid-column: 1; }
+    #railR { grid-column: 3; }
+  }
+
   @media (max-width: 900px) {
+    .rail { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); order: 9; }
+    #app > footer { order: 10; }
     .stats { grid-template-columns: repeat(2, 1fr); }
     .stats .stat:first-child { grid-column: span 2; }
     .grid2 { grid-template-columns: 1fr; }
@@ -238,6 +271,9 @@
         <div class="coupons" id="coupons"></div>
       </div>
     </div>
+
+    <aside class="rail" id="railL" aria-label="Spending insights"></aside>
+    <aside class="rail" id="railR" aria-label="Item insights"></aside>
 
     <div class="card toolbar">
       <div class="search">
@@ -444,7 +480,7 @@ async function openBytes(bytes) {
   } catch (e) { showErr(e); return false; }
   $('err').classList.add('hidden');
   $('drop').classList.add('hidden'); $('app').classList.remove('hidden'); $('swap').classList.remove('hidden');
-  renderSummary(); renderChart(); renderCoupons(); search();
+  renderSummary(); renderChart(); renderCoupons(); renderInsights(); search();
   if (!matchMedia('(pointer: coarse)').matches) $('q').focus();
   return true;
 }
@@ -546,6 +582,116 @@ function renderCoupons() {
     : `<div class="empty">None of this book's coupons match what you usually buy.</div>`;
   $('coupons').querySelectorAll('.coupon').forEach(c => c.onclick = () => { $('q').value = c.dataset.item; state.open = null; search(); $('q').scrollIntoView({ behavior: 'smooth', block: 'center' }); });
 }
+
+/* ---------- insight rails ---------- */
+const LAST12 = `date(p.purchased_at) >= date('now','localtime','-12 months')`;
+const NOT_REFUND = `COALESCE(p.transaction_type,'') != 'Refund'`;
+const NET = `(l.amount + COALESCE((SELECT SUM(d.amount) FROM lines d WHERE d.purchase_id = l.purchase_id AND d.discount_for = l.item_number), 0))`;
+const cap = s => s ? s[0].toUpperCase() + s.slice(1) : '';
+const panel = (title, sub, body) => `<div class="card panel"><h3>${title} <small>${sub}</small></h3>${body}</div>`;
+const nothing = `<div class="empty">Nothing in the last 12 months.</div>`;
+
+/* Horizontal bars, one series: label + value on top, bar below. */
+function hbars(items) {
+  if (!items.length) return nothing;
+  const max = Math.max(1e-9, ...items.map(r => Math.abs(r.value)));
+  return `<div class="ins">${items.map(r => `<div class="hb"${r.find ? ` data-find="${esc(r.find)}"` : ''} data-tip="${esc(r.tip || '')}">
+      <span class="lb" title="${esc(r.label)}">${esc(r.label)}</span><span class="vl num">${r.right}</span>
+      <span class="tr"><span class="fl" style="width:${Math.max(r.value > 0 ? 1.5 : 0, r.value / max * 100).toFixed(1)}%"></span></span></div>`).join('')}</div>`;
+}
+/* Bars around a center line: right = price went up, left = went down. */
+function dbars(items) {
+  if (!items.length) return `<div class="empty">Buy something 4+ times in a year to see its trend.</div>`;
+  const max = Math.max(0.05, ...items.map(r => Math.abs(r.value)));
+  return `<div class="legend"><span><i style="background:var(--accent)"></i>cheaper</span><span><i style="background:var(--accent2)"></i>pricier</span></div>
+    <div class="ins">${items.map(r => {
+      const w = Math.max(1, Math.abs(r.value) / max * 50).toFixed(1), up = r.value > 0;
+      return `<div class="hb" data-find="${esc(r.find)}" data-tip="${esc(r.tip)}">
+        <span class="lb" title="${esc(r.label)}">${esc(r.label)}</span><span class="vl num">${up ? '+' : r.value < 0 ? '−' : ''}${Math.abs(r.value * 100).toFixed(0)}%</span>
+        <span class="tr div"><span class="fl${up ? ' up' : ''}" style="left:${up ? 50 : 50 - w}%;width:${w}%"></span></span></div>`;
+    }).join('')}</div>`;
+}
+/* Small vertical bars (one series), labels under each. */
+function cols(items) {
+  if (!items.some(r => r.value)) return nothing;
+  const max = Math.max(1e-9, ...items.map(r => r.value));
+  return `<div class="cols">${items.map(r => `<div class="c" data-tip="${esc(r.tip)}">
+      <div class="b" style="height:${r.value ? Math.max(2, r.value / max * 80) : 0}px"></div><span class="x">${esc(r.label)}</span></div>`).join('')}</div>`;
+}
+
+function renderInsights() {
+  // Where it goes: net by type
+  const src = q(`SELECT source s, SUM(total) t, SUM(CASE WHEN ${NOT_REFUND} THEN 1 ELSE 0 END) n FROM purchases p WHERE ${LAST12} GROUP BY source ORDER BY t DESC`);
+  const all = src.reduce((a, r) => a + (r.t || 0), 0) || 1;
+  const where = hbars(src.map(r => ({ label: cap(r.s), value: r.t || 0,
+    right: `${money(r.t, 0)} · ${Math.round((r.t || 0) / all * 100)}%`, tip: `${cap(r.s)}: ${r.n} ${r.s === 'online' ? 'orders' : 'trips'}, ${money(r.t)}` })));
+
+  // By warehouse
+  const locs = q(`SELECT COALESCE(location, 'Unknown') loc, SUM(total) t, SUM(CASE WHEN ${NOT_REFUND} THEN 1 ELSE 0 END) n
+    FROM purchases p WHERE ${LAST12} AND source = 'warehouse' GROUP BY loc ORDER BY t DESC LIMIT 6`);
+  const byLoc = hbars(locs.map(r => ({ label: r.loc, value: r.t || 0, right: money(r.t, 0),
+    tip: `${r.loc}: ${r.n} trips, ${money((r.t || 0) / Math.max(1, r.n))} a trip` })));
+
+  // Day of week
+  const dows = Object.fromEntries(q(`SELECT CAST(strftime('%w', purchased_at) AS INTEGER) d, COUNT(*) n, AVG(total) a
+    FROM purchases p WHERE ${LAST12} AND source = 'warehouse' AND ${NOT_REFUND} GROUP BY d`).map(r => [r.d, r]));
+  const DN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const days = cols([1, 2, 3, 4, 5, 6, 0].map(d => ({ label: DN[d][0], value: dows[d]?.n || 0,
+    tip: `${DN[d]}: ${dows[d]?.n || 0} trips${dows[d] ? ', ' + money(dows[d].a) + ' average' : ''}` })));
+
+  // Top items by spend
+  const top = q(`SELECT l.item_number it, COALESCE(NULLIF(i.name, ''), MAX(l.description)) nm, SUM(${NET}) t, COUNT(DISTINCT l.purchase_id) n
+    FROM lines l JOIN purchases p ON p.id = l.purchase_id LEFT JOIN items i ON i.item_number = l.item_number
+    WHERE l.discount_for IS NULL AND l.item_number IS NOT NULL AND p.source != 'gas' AND ${LAST12}
+    GROUP BY l.item_number ORDER BY t DESC LIMIT 8`);
+  const topItems = hbars(top.map(r => ({ label: r.nm, value: r.t || 0, right: money(r.t, 0), find: r.it,
+    tip: `Bought ${r.n}× · ${money((r.t || 0) / Math.max(1, r.n))} a trip · click to search` })));
+
+  // Staples: first two vs latest two prices in the last 12 months
+  const hist = q(`SELECT l.item_number it, ${NET} / l.quantity u FROM lines l JOIN purchases p ON p.id = l.purchase_id
+    WHERE l.discount_for IS NULL AND l.amount > 0 AND l.quantity > 0 AND p.source = 'warehouse' AND ${LAST12}
+      AND l.item_number IN (SELECT l2.item_number FROM lines l2 JOIN purchases p2 ON p2.id = l2.purchase_id
+        WHERE l2.discount_for IS NULL AND l2.amount > 0 AND p2.source = 'warehouse' AND date(p2.purchased_at) >= date('now','localtime','-12 months')
+        GROUP BY l2.item_number HAVING COUNT(DISTINCT l2.purchase_id) >= 4 ORDER BY COUNT(DISTINCT l2.purchase_id) DESC LIMIT 8)
+    ORDER BY p.purchased_at`);
+  const per = {};
+  for (const r of hist) (per[r.it] ||= []).push(r.u);
+  const names = Object.fromEntries(q(`SELECT item_number, name FROM items WHERE item_number IN (${Object.keys(per).map(() => '?').join(',') || "''"})`, Object.keys(per)).map(r => [r.item_number, r.name]));
+  const avg2 = a => (a[0] + a[1]) / 2;
+  const staples = Object.entries(per).map(([it, us]) => {
+    const a = avg2(us), b = avg2(us.slice(-2));
+    return { find: it, label: names[it] || '#' + it, value: a ? b / a - 1 : 0, n: us.length, tip: `${money(a)} → ${money(b)} each (${us.length} purchases) · click to search` };
+  }).sort((x, y) => y.n - x.n);
+
+  // Average trip by month
+  const mo = Object.fromEntries(q(`SELECT substr(purchased_at, 1, 7) m, AVG(total) a, COUNT(*) n FROM purchases p
+    WHERE source = 'warehouse' AND ${NOT_REFUND} AND ${LAST12} GROUP BY m`).map(r => [r.m, r]));
+  const now = new Date(), months = [];
+  for (let i = 11; i >= 0; i--) { const d = new Date(now.getFullYear(), now.getMonth() - i, 1); months.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`); }
+  const trip = cols(months.map(m => { const name = new Date(m + '-02').toLocaleDateString(undefined, { month: 'short', year: 'numeric' });
+    return { label: name[0], value: mo[m]?.a || 0, tip: `${name}: ${mo[m] ? money(mo[m].a) + ' average over ' + mo[m].n + ' trips' : 'no trips'}` }; }));
+
+  $('railL').innerHTML = panel('Where it goes', 'last 12 months', where)
+    + panel('By warehouse', 'last 12 months', byLoc)
+    + panel('Trips by weekday', 'warehouse, 12 mo', days);
+  $('railR').innerHTML = panel('Top items by spend', 'last 12 months', topItems)
+    + panel('Price change on staples', 'first vs latest', dbars(staples) + `<div class="note">Price per pack after instant savings, average of your first two vs. latest two buys in 12 months. Meat is priced by weight, so its packs vary.</div>`)
+    + panel('Average warehouse trip', 'by month', trip);
+}
+/* Shared tooltip for anything with data-tip; click a [data-find] to search for that item. */
+let tipEl = null;
+document.addEventListener('mousemove', e => {
+  const el = e.target.closest?.('[data-tip]'), tip = $('tip');
+  if (el && el.dataset.tip) { tipEl = el; tip.textContent = el.dataset.tip; tip.style.left = e.clientX + 'px'; tip.style.top = e.clientY + 'px'; tip.style.opacity = 1; }
+  else if (tipEl) { tipEl = null; tip.style.opacity = 0; }
+});
+document.addEventListener('click', e => {
+  const el = e.target.closest?.('[data-find]');
+  if (!el) return;
+  $('tip').style.opacity = 0;
+  $('q').value = el.dataset.find; state.open = null; search();
+  $('q').scrollIntoView({ behavior: 'smooth', block: 'center' });
+});
 
 /* ---------- search ---------- */
 const PALETTE = ['#1f5fd1', '#e3483b', '#0f8a4a', '#b45309', '#7c3aed', '#0891b2', '#be185d', '#4d7c0f'];
